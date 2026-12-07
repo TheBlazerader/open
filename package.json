@@ -1,11 +1,9 @@
 {
-  "name": "my-wisp-server",
-  "version": "1.0.0",
+  "name": "my-proxy",
   "type": "module",
-  "scripts": {
-    "start": "node index.js"
-  },
+  "scripts": { "start": "node server.js" },
   "dependencies": {
-    "@mercuryworkshop/wisp-js": "latest"
+    "express": "^4.19.2",
+    "@mercuryworkshop/wisp-js": "^0.5.4"
   }
 }
