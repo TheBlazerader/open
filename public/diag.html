@@ -20,7 +20,7 @@
 <p>Runs each stage on its own and shows the real error. Open this page on the same address you use for the proxy.</p>
 <p>Wisp URL: <input id="wisp"></p>
 <p>Test URL: <input id="target" value="https://example.com/"></p>
-<button id="run">Run tests</button><button id="copy" class="alt">Copy results</button>
+<button id="run">Run tests</button><button id="copy" class="alt">Copy results</button><button id="clear" class="alt">Clear relay memory</button>
 <div id="log"></div>
 <script>
 (function () {
@@ -130,6 +130,24 @@
     }
     out('dim', '');
 
+    out('info', '4b) The site\u2019s own connectivity check (what it runs before using your relay)');
+    if (client && client.ready) {
+      try {
+        var t2 = performance.now();
+        var ac2 = new AbortController();
+        var res2 = await withTimeout(client.request(new URL('https://www.gstatic.com/generate_204'), 'GET', null, new Headers({ Accept: '*/*', 'Cache-Control': 'no-cache' }), ac2.signal), 20000, 'connectivity check');
+        var ms = Math.round(performance.now() - t2);
+        var fine = res2 && res2.status > 0 && ms <= 6000;
+        out(fine ? 'ok' : 'bad', (fine ? 'PASS' : 'FAIL') + ' HTTP ' + (res2 && res2.status) + ' in ' + ms + ' ms' + (ms > 6000 ? '  (the site gives up after 6000 ms, so it would reject your relay)' : ''));
+        try { ac2.abort(); } catch (e) {}
+      } catch (e) {
+        out('bad', 'FAIL connectivity check: ' + errText(e));
+      }
+    } else {
+      out('dim', 'skipped (transport did not start)');
+    }
+    out('dim', '');
+
     out('info', '5) Service worker status');
     try {
       var regs = await navigator.serviceWorker.getRegistrations();
@@ -137,6 +155,26 @@
       regs.forEach(function (r) { out('ok', 'registered: scope ' + r.scope + '  script ' + ((r.active || r.waiting || r.installing || {}).scriptURL || '?')); });
     } catch (e) {
       out('bad', 'FAIL could not read service workers: ' + errText(e));
+    }
+    out('dim', '');
+
+    out('info', '6) Relay failure memory stored in this browser');
+    try {
+      var raw = localStorage.getItem('arctic_wisp_failures_v1');
+      if (!raw) out('ok', 'PASS nothing stored (no endpoint is currently blacklisted)');
+      else {
+        var st = JSON.parse(raw), keys = Object.keys(st.endpoints || {});
+        if (!keys.length) out('ok', 'PASS nothing stored');
+        keys.forEach(function (k) {
+          var e = st.endpoints[k], mins = Math.round((e.retryAt - Date.now()) / 600) / 100;
+          var blocked = e.retryAt > Date.now();
+          out(blocked ? 'bad' : 'dim', (blocked ? 'BLOCKED ' : 'expired ') + k + '  failures=' + e.failures + (blocked ? '  skipped for another ' + mins + ' min' : ''));
+        });
+      }
+      var cache = localStorage.getItem('arctic_wisp_cache_v2');
+      out('dim', 'last-good relay cache: ' + (cache ? cache.slice(0, 160) : '(empty)'));
+    } catch (e) {
+      out('bad', 'could not read storage: ' + errText(e));
     }
     out('dim', '');
     out('info', 'Done. Use "Copy results" and paste them to me.');
@@ -148,6 +186,10 @@
     var text = lines.join('\n');
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(function () {});
     else { var ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) {} ta.remove(); }
+  };
+  document.getElementById('clear').onclick = function () {
+    try { localStorage.removeItem('arctic_wisp_failures_v1'); localStorage.removeItem('arctic_wisp_cache_v2'); } catch (e) {}
+    run();
   };
   run();
 })();
