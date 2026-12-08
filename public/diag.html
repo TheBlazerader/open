@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proxy diagnostics</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 0; padding: 20px; background: #10151c; color: #e6edf3; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 4px 0 12px; color: #9fb0c3; }
+  button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 0; background: #3b82f6; color: #fff; cursor: pointer; margin-right: 8px; }
+  button.alt { background: #334155; }
+  input { font: inherit; padding: 7px 9px; border-radius: 6px; border: 1px solid #334155; background: #0b1017; color: #e6edf3; width: min(420px, 90%); }
+  #log { white-space: pre-wrap; word-break: break-word; margin-top: 16px; padding: 14px; background: #0b1017; border: 1px solid #263041; border-radius: 8px; font: 13px/1.55 ui-monospace, Menlo, Consolas, monospace; min-height: 120px; }
+  .ok { color: #4ade80; } .bad { color: #f87171; } .info { color: #93c5fd; } .dim { color: #7a8aa0; }
+</style>
+</head>
+<body>
+<h1>Proxy diagnostics</h1>
+<p>Runs each stage on its own and shows the real error. Open this page on the same address you use for the proxy.</p>
+<p>Wisp URL: <input id="wisp"></p>
+<p>Test URL: <input id="target" value="https://example.com/"></p>
+<button id="run">Run tests</button><button id="copy" class="alt">Copy results</button>
+<div id="log"></div>
+<script>
+(function () {
+  'use strict';
+  var logEl = document.getElementById('log');
+  var wispEl = document.getElementById('wisp');
+  var targetEl = document.getElementById('target');
+  var lines = [];
+
+  var q = new URLSearchParams(location.search);
+  var defWisp = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/_q/';
+  wispEl.value = q.get('wisp') || defWisp;
+  if (q.get('url')) targetEl.value = q.get('url');
+
+  function out(cls, text) {
+    lines.push(text);
+    var s = document.createElement('span');
+    s.className = cls;
+    s.textContent = text + '\n';
+    logEl.appendChild(s);
+  }
+  function errText(e) { return (e && (e.stack || e.message)) ? String(e.message || e) : String(e); }
+  function withTimeout(p, ms, label) {
+    return new Promise(function (res, rej) {
+      var t = setTimeout(function () { rej(new Error(label + ' timed out after ' + ms + ' ms')); }, ms);
+      p.then(function (v) { clearTimeout(t); res(v); }, function (e) { clearTimeout(t); rej(e); });
+    });
+  }
+
+  async function checkFile(path, wantJs) {
+    try {
+      var t0 = performance.now();
+      var r = await fetch(path, { cache: 'no-store' });
+      var buf = await r.arrayBuffer();
+      var type = r.headers.get('content-type') || '(none)';
+      var good = r.ok && (!wantJs || /javascript|ecmascript/i.test(type));
+      out(good ? 'ok' : 'bad', (good ? 'PASS ' : 'FAIL ') + path + '  ->  HTTP ' + r.status + ', ' + type + ', ' + buf.byteLength + ' bytes, ' + Math.round(performance.now() - t0) + ' ms');
+      return good;
+    } catch (e) {
+      out('bad', 'FAIL ' + path + '  ->  ' + errText(e));
+      return false;
+    }
+  }
+
+  async function run() {
+    logEl.textContent = ''; lines = [];
+    var wisp = wispEl.value.trim();
+    var target = targetEl.value.trim();
+    out('info', 'Page address : ' + location.href);
+    out('info', 'Secure context: ' + window.isSecureContext + '   Service workers supported: ' + ('serviceWorker' in navigator));
+    out('info', 'Wisp URL     : ' + wisp);
+    out('dim', '');
+
+    out('info', '1) Are the needed files being served?');
+    await checkFile('/_f/e/m.mjs', true);
+    await checkFile('/s.js', true);
+    await checkFile('/_f/a/w.bin', false);
+    await checkFile('/githack-rewrite.js', true);
+    out('dim', '');
+
+    out('info', '2) Can the Wisp server be reached? (WebSocket handshake)');
+    var wsOk = await new Promise(function (resolve) {
+      var done = false, ws;
+      var t0 = performance.now();
+      var timer = setTimeout(function () { if (!done) { done = true; try { ws.close(); } catch (e) {} out('bad', 'FAIL no response from ' + wisp + ' within 8 s'); resolve(false); } }, 8000);
+      try { ws = new WebSocket(wisp); ws.binaryType = 'arraybuffer'; } catch (e) { clearTimeout(timer); out('bad', 'FAIL could not create WebSocket: ' + errText(e)); return resolve(false); }
+      ws.onmessage = function () { if (done) return; done = true; clearTimeout(timer); out('ok', 'PASS connected and got a Wisp packet in ' + Math.round(performance.now() - t0) + ' ms'); try { ws.close(); } catch (e) {} resolve(true); };
+      ws.onerror = function () { if (done) return; done = true; clearTimeout(timer); out('bad', 'FAIL WebSocket error (server unreachable, wrong URL, or blocked by the network)'); resolve(false); };
+      ws.onclose = function (ev) { if (done) return; done = true; clearTimeout(timer); out('bad', 'FAIL socket closed before any data (code ' + ev.code + ')'); resolve(false); };
+    });
+    out('dim', '');
+
+    out('info', '3) Can the libcurl transport load and start?');
+    var Transport = null, client = null;
+    try {
+      var mod = await withTimeout(import('/_f/e/m.mjs'), 15000, 'importing /_f/e/m.mjs');
+      Transport = mod.default;
+      out('ok', 'PASS module imported (default export: ' + typeof Transport + ')');
+    } catch (e) {
+      out('bad', 'FAIL import of /_f/e/m.mjs: ' + errText(e));
+    }
+    if (Transport) {
+      try {
+        client = new Transport({ wisp: wisp });
+        await withTimeout(client.init(), 15000, 'transport init');
+        out(client.ready ? 'ok' : 'bad', (client.ready ? 'PASS' : 'FAIL') + ' transport ready = ' + client.ready);
+      } catch (e) {
+        out('bad', 'FAIL transport start: ' + errText(e));
+        client = null;
+      }
+    }
+    out('dim', '');
+
+    out('info', '4) Can a real request go through the relay?  ' + target);
+    if (client && client.ready) {
+      try {
+        var t1 = performance.now();
+        var ac = new AbortController();
+        var res = await withTimeout(client.request(new URL(target), 'GET', null, new Headers({ Accept: '*/*' }), ac.signal), 20000, 'request');
+        out(res && res.status ? 'ok' : 'bad', (res && res.status ? 'PASS' : 'FAIL') + ' HTTP ' + (res && res.status) + ' in ' + Math.round(performance.now() - t1) + ' ms');
+        try { ac.abort(); } catch (e) {}
+      } catch (e) {
+        out('bad', 'FAIL request: ' + errText(e));
+      }
+    } else {
+      out('dim', 'skipped (transport did not start)');
+    }
+    out('dim', '');
+
+    out('info', '5) Service worker status');
+    try {
+      var regs = await navigator.serviceWorker.getRegistrations();
+      if (!regs.length) out('dim', 'no service workers registered on this origin yet (normal until you open the proxy once)');
+      regs.forEach(function (r) { out('ok', 'registered: scope ' + r.scope + '  script ' + ((r.active || r.waiting || r.installing || {}).scriptURL || '?')); });
+    } catch (e) {
+      out('bad', 'FAIL could not read service workers: ' + errText(e));
+    }
+    out('dim', '');
+    out('info', 'Done. Use "Copy results" and paste them to me.');
+    try { if (client && client.session && client.session.close) client.session.close(); } catch (e) {}
+  }
+
+  document.getElementById('run').onclick = run;
+  document.getElementById('copy').onclick = function () {
+    var text = lines.join('\n');
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(function () {});
+    else { var ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) {} ta.remove(); }
+  };
+  run();
+})();
+</script>
+</body>
+</html>
